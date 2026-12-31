@@ -1,10 +1,12 @@
+
+
+
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>BEE</title>
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400&family=Questrial&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <style>
 :root{color-scheme:light;--ink:#1c1c1c;--g:#767676;--l:#e6e6e6;--e:cubic-bezier(.2,.8,.2,1)}
 *{box-sizing:border-box}[hidden]{display:none!important}
@@ -185,14 +187,35 @@ const $ = id => document.getElementById(id);
 // Create the Supabase client only when both settings and the SDK are available.
 const supabaseConfigured = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(SUPABASE_URL)
   && !!SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.includes("YOUR_");
-const db = (supabaseConfigured && window.supabase && typeof window.supabase.createClient === "function")
-  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
-  : null;
-const live = !!db;
+let db = null;
+let live = false;
+let sdkReady = false;
 const requireDatabase = () => {
-  if (!db) throw new Error("Supabase is not connected. Check the project URL, public key, and internet connection, then refresh BEE.");
+  if (!sdkReady) throw new Error("BEE is still connecting to Supabase. Wait a few seconds and try again.");
+  if (!db) throw new Error("Supabase could not connect. Check your internet connection and Supabase project URL/public key.");
   return db;
 };
+function loadSupabaseSDK() {
+  if (window.supabase && typeof window.supabase.createClient === "function") return Promise.resolve();
+  const urls = [
+    "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js",
+    "https://unpkg.com/@supabase/supabase-js@2/dist/umd/supabase.js"
+  ];
+  return new Promise((resolve, reject) => {
+    let index = 0;
+    const next = () => {
+      if (window.supabase && typeof window.supabase.createClient === "function") return resolve();
+      if (index >= urls.length) return reject(new Error("Could not load the Supabase library. Check your internet connection or open BEE from its HTTPS website instead of a local file."));
+      const script = document.createElement("script");
+      script.src = urls[index++];
+      script.async = true;
+      script.onload = () => window.supabase && typeof window.supabase.createClient === "function" ? resolve() : next();
+      script.onerror = next;
+      document.head.appendChild(script);
+    };
+    next();
+  });
+}
 const iso = d => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const nice = s => new Date(s + "T00:00").toLocaleDateString(undefined, {month:"long", day:"numeric", year:"numeric"});
 let entries = [], photos = [], month = new Date(), picked = iso(new Date());
@@ -530,11 +553,33 @@ $("zoom").addEventListener("pointerdown", e => { startX = e.clientX; swiped = fa
 $("zoom").addEventListener("pointerup", e => { const d = e.clientX - startX; if (Math.abs(d) > 40) { swiped = true; flip(d < 0 ? 1 : -1) } });
 $("zoom").onclick = () => { if (!swiped) $("zoom").close() };
 
-if (live) db.auth.getSession().then(async ({data}) => {
-  who = recall("bee-who");
-  if (data.session && who && (await db.rpc("bee_claim", {who})).data) enter();
-  else { who = ""; step("pick") }
-});
+async function initializeBEE() {
+  try {
+    if (!supabaseConfigured) throw new Error("The Supabase project URL or public key is missing or invalid. Check the two settings near the top of this file.");
+    await loadSupabaseSDK();
+    db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    live = true;
+    sdkReady = true;
+    const { data, error } = await db.auth.getSession();
+    if (error) throw error;
+    who = recall("bee-who");
+    if (data.session && who) {
+      const claimed = check(await db.rpc("bee_claim", {who}));
+      if (claimed) return enter();
+      await db.auth.signOut();
+    }
+    who = "";
+    step("pick");
+  } catch (e) {
+    sdkReady = true;
+    db = null;
+    live = false;
+    who = "";
+    step("pick");
+    say("Connection error: " + (e?.message || String(e)));
+  }
+}
+initializeBEE();
 </script>
 </body>
 </html>
