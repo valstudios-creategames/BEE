@@ -137,7 +137,7 @@ main{padding-bottom:calc(120px + env(safe-area-inset-bottom))}.toast{bottom:96px
   <div class="side"><h1>BEE</h1><form id="auth" novalidate>
     <div id="who" style="display:flex;gap:12px"><button type="button" class="pill">SEBI</button><button type="button" class="pill">JM</button></div>
     <div id="name" style="font-weight:500;letter-spacing:.2em"></div>
-    <input class="line" id="email" type="email" placeholder="Enter your e-mail" aria-label="E-mail" autocomplete="email">
+    <input class="line" id="email" type="email" placeholder="Enter your account e-mail" aria-label="E-mail" autocomplete="email">
     <input class="line" id="code" inputmode="numeric" placeholder="Code" aria-label="Code from e-mail" autocomplete="one-time-code">
     <input class="line" id="pass" type="password" inputmode="numeric" aria-label="Password">
     <input class="line" id="pass2" type="password" inputmode="numeric" placeholder="Confirm password" aria-label="Confirm password">
@@ -381,7 +381,7 @@ submit($("add"), "date", "body", "files");
 const say = t => $("msg").textContent = t;
 let who = "", mode = "pick", pendingPass = "";
 const MODES = {pick:[[],""], create:[["pass","pass2"],"Next"], email:[["email"],"Save"], code:[["code"],"Confirm"],
-  login:[["pass"],"Log in"], forgot:[["email"],"Send code"], reset:[["code","pass","pass2"],"Save"]};
+  login:[["pass"],"Log in"], forgot:[["email"],"Send reset code"], reset:[["email","code","pass","pass2"],"Change passcode"]};
 const recall = k => { try { return localStorage[k] || "" } catch { return "" } };
 const remember = (k, v) => { try { localStorage[k] = v } catch {} };
 const hash = async t => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].join(".");
@@ -423,6 +423,7 @@ $("auth").onsubmit = async ev => {
   const pass = $("pass").value, code = $("code").value.trim();
   const email = $("email").value.trim() || recall("bee-email-" + who);
   if (mode === "create" || mode === "reset") {
+    if (mode === "reset" && !/^\d{6}$/.test(code)) return say("Enter the 6-digit code sent to your e-mail.");
     if (!/^\d{6}$/.test(pass)) return say("Enter exactly 6 numbers.");
     if (pass !== $("pass2").value) { clearPin(); shake(); return say("Passwords don't match."); }
   }
@@ -449,7 +450,7 @@ $("auth").onsubmit = async ev => {
       else if (await hash(pass) !== recall("bee-pass-" + who)) throw new Error("Wrong password.");
       await finish(email);
     } else if (mode === "forgot") {
-      check(await db.auth.resetPasswordForEmail(email)); step("reset");
+      check(await db.auth.resetPasswordForEmail(email)); step("reset"); say("A reset code was sent to " + email + ". Check your inbox and spam folder.");
     } else if (mode === "reset") {
       check(await db.auth.verifyOtp({email, token: code, type: "recovery"}));
       check(await db.auth.updateUser({password: pass}));
