@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>BEE</title>
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400&family=Questrial&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js" onerror="this.onerror=null;document.write('<script src=\"https://unpkg.com/@supabase/supabase-js@2/dist/umd/supabase.js\"><\/script>')"></script>
 <style>
 :root{color-scheme:light;--ink:#1c1c1c;--g:#767676;--l:#e6e6e6;--e:cubic-bezier(.2,.8,.2,1)}
 *{box-sizing:border-box}[hidden]{display:none!important}
@@ -191,7 +191,9 @@ const db = (supabaseConfigured && window.supabase && typeof window.supabase.crea
   : null;
 const live = !!db;
 const requireDatabase = () => {
-  if (!db) throw new Error("Supabase is not connected. Check the project URL, public key, and internet connection, then refresh BEE.");
+  if (!supabaseConfigured) throw new Error("Supabase URL or public key is missing or invalid. Check the settings near the top of index.html.");
+  if (!window.supabase || typeof window.supabase.createClient !== "function") throw new Error("Supabase library did not load. Check your internet connection, disable script blockers for this site, then refresh.");
+  if (!db || typeof db.rpc !== "function") throw new Error("Supabase client could not be created. Check the Project URL and public key.");
   return db;
 };
 const iso = d => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -439,7 +441,8 @@ document.querySelectorAll("#who button").forEach(b => b.onclick = async () => {
   who = b.textContent.trim();
   try {
     await ensureAnonymousSession();
-    const exists = check(await db.rpc("bee_pin_exists", {who}));
+    const client = requireDatabase();
+    const exists = check(await client.rpc("bee_pin_exists", {who}));
     $("auth").reset();
     step(exists ? "login" : "setup");
   } catch (e) { say("Connection problem: " + e.message) }
@@ -463,15 +466,18 @@ $("auth").onsubmit = async ev => {
   try {
     await ensureAnonymousSession();
     if (mode === "setup") {
-      const ok = check(await db.rpc("bee_pin_setup", {who, pin: pass}));
+      const client = requireDatabase();
+      const ok = check(await client.rpc("bee_pin_setup", {who, pin: pass}));
       if (!ok) throw new Error("A passcode has already been set for this person. Please log in.");
       await finish();
     } else if (mode === "login") {
-      const ok = check(await db.rpc("bee_pin_check", {who, pin: pass}));
+      const client = requireDatabase();
+      const ok = check(await client.rpc("bee_pin_check", {who, pin: pass}));
       if (!ok) throw new Error("Incorrect passcode. Try again.");
       await finish();
     } else if (mode === "change") {
-      const ok = check(await db.rpc("bee_pin_change", {who, old_pin: pass, new_pin: pass2}));
+      const client = requireDatabase();
+      const ok = check(await client.rpc("bee_pin_change", {who, old_pin: pass, new_pin: pass2}));
       if (!ok) throw new Error("Your current passcode is incorrect.");
       backToApp();
       toast("Your passcode has been changed.");
