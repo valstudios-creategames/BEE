@@ -1,12 +1,10 @@
-
-
-
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>BEE</title>
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400&family=Questrial&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <style>
 :root{color-scheme:light;--ink:#1c1c1c;--g:#767676;--l:#e6e6e6;--e:cubic-bezier(.2,.8,.2,1)}
 *{box-sizing:border-box}[hidden]{display:none!important}
@@ -140,8 +138,9 @@ main{padding-bottom:calc(120px + env(safe-area-inset-bottom))}.toast{bottom:96px
   <div class="side"><h1>BEE</h1><form id="auth" novalidate>
     <div id="who" style="display:flex;gap:12px"><button type="button" class="pill">SEBI</button><button type="button" class="pill">JM</button></div>
     <div id="name" style="font-weight:500;letter-spacing:.2em"></div>
-    <input class="line" id="pass" type="password" inputmode="numeric" aria-label="Password">
-    <input class="line" id="pass2" type="password" inputmode="numeric" placeholder="Confirm password" aria-label="Confirm password">
+    <input class="line" id="pass" type="password" inputmode="numeric" aria-label="Passcode">
+    <input class="line" id="pass2" type="password" inputmode="numeric" placeholder="Confirm passcode" aria-label="Confirm passcode">
+    <input class="line" id="pass3" type="password" inputmode="numeric" aria-label="Confirm new passcode">
     <div id="pinLabel"></div><div id="dots"><i></i><i></i><i></i><i></i><i></i><i></i></div>
     <div id="pad"><button type="button">1</button><button type="button">2</button><button type="button">3</button><button type="button">4</button><button type="button">5</button><button type="button">6</button><button type="button">7</button><button type="button">8</button><button type="button">9</button><span></span><button type="button">0</button><button type="button" aria-label="Delete digit">⌫</button></div>
     <button class="pill" id="go"></button>
@@ -178,8 +177,8 @@ main{padding-bottom:calc(120px + env(safe-area-inset-bottom))}.toast{bottom:96px
 </div>
 
 <script>
-// Paste your two values from Supabase → Project Settings → API.
- // BEE uses internal Supabase Auth identities; no email is collected or sent.
+// Supabase connection. BEE uses anonymous sign-in; it does not create email accounts.
+ // Run the companion SQL migration before using this version.
 const SUPABASE_URL = "https://tysrurxbyhwexmhgqlkn.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_Lr88gxJV74q4bIoD5IRmAg_2_I_5M9S";
 
@@ -187,35 +186,14 @@ const $ = id => document.getElementById(id);
 // Create the Supabase client only when both settings and the SDK are available.
 const supabaseConfigured = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(SUPABASE_URL)
   && !!SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.includes("YOUR_");
-let db = null;
-let live = false;
-let sdkReady = false;
+const db = (supabaseConfigured && window.supabase && typeof window.supabase.createClient === "function")
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+  : null;
+const live = !!db;
 const requireDatabase = () => {
-  if (!sdkReady) throw new Error("BEE is still connecting to Supabase. Wait a few seconds and try again.");
-  if (!db) throw new Error("Supabase could not connect. Check your internet connection and Supabase project URL/public key.");
+  if (!db) throw new Error("Supabase is not connected. Check the project URL, public key, and internet connection, then refresh BEE.");
   return db;
 };
-function loadSupabaseSDK() {
-  if (window.supabase && typeof window.supabase.createClient === "function") return Promise.resolve();
-  const urls = [
-    "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js",
-    "https://unpkg.com/@supabase/supabase-js@2/dist/umd/supabase.js"
-  ];
-  return new Promise((resolve, reject) => {
-    let index = 0;
-    const next = () => {
-      if (window.supabase && typeof window.supabase.createClient === "function") return resolve();
-      if (index >= urls.length) return reject(new Error("Could not load the Supabase library. Check your internet connection or open BEE from its HTTPS website instead of a local file."));
-      const script = document.createElement("script");
-      script.src = urls[index++];
-      script.async = true;
-      script.onload = () => window.supabase && typeof window.supabase.createClient === "function" ? resolve() : next();
-      script.onerror = next;
-      document.head.appendChild(script);
-    };
-    next();
-  });
-}
 const iso = d => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const nice = s => new Date(s + "T00:00").toLocaleDateString(undefined, {month:"long", day:"numeric", year:"numeric"});
 let entries = [], photos = [], month = new Date(), picked = iso(new Date());
@@ -423,77 +401,80 @@ const say = t => $("msg").textContent = t;
 let who = "", mode = "pick";
 const MODES = {
   pick:[[],""],
-  create:[["pass","pass2"],"Create account"],
+  setup:[["pass","pass2"],"Set passcode"],
   login:[["pass"],"Log in"],
   change:[["pass","pass2"],"Save new passcode"]
 };
 const recall = k => { try { return localStorage[k] || "" } catch { return "" } };
 const remember = (k, v) => { try { localStorage[k] = v } catch {} };
-// These are internal Supabase Auth identities, not real email addresses.
-// Email confirmation must be disabled in Supabase because no email is used by BEE.
-const authEmail = name => name.toLowerCase() + "@bee.test";
 
 function step(m) {
   mode = m; say("");
-  const [fields, label] = MODES[m], show = [...fields];
+  const [fields, label] = MODES[m];
   $("who").hidden = m !== "pick";
   $("name").textContent = who;
   $("go").hidden = $("back").hidden = m === "pick";
   $("go").textContent = label;
-  $("pass").hidden = $("pass2").hidden = true;
-  const pin = ["create","login","change"].includes(m);
+  $("pass").hidden = $("pass2").hidden = $("pass3").hidden = true;
+  const pin = ["setup","login","change"].includes(m);
   $("dots").hidden = $("pad").hidden = $("pinLabel").hidden = !pin;
   clearPin();
-  if (m === "change") $("pinLabel").textContent = "Choose a new 6-digit passcode";
+  if (m === "setup") $("pinLabel").textContent = "Choose your 6-digit passcode";
+  if (m === "change") $("pinLabel").textContent = "Enter your current passcode";
+}
+
+async function ensureAnonymousSession() {
+  requireDatabase();
+  const { data, error } = await db.auth.getSession();
+  if (error) throw error;
+  if (!data.session) check(await db.auth.signInAnonymously());
 }
 
 async function finish() {
-  const claimed = check(await db.rpc("bee_claim", {who}));
-  if (!claimed) {
-    await db.auth.signOut();
-    throw new Error("This BEE account is already linked to another login.");
-  }
   remember("bee-who", who);
-  enter();
+  await enter();
 }
 
 document.querySelectorAll("#who button").forEach(b => b.onclick = async () => {
   who = b.textContent.trim();
   try {
-    requireDatabase();
-    const taken = check(await db.rpc("bee_taken", {who}));
+    await ensureAnonymousSession();
+    const exists = check(await db.rpc("bee_pin_exists", {who}));
     $("auth").reset();
-    step(taken ? "login" : "create");
-  } catch (e) { say(e.message) }
+    step(exists ? "login" : "setup");
+  } catch (e) { say("Connection problem: " + e.message) }
 });
 
 $("auth").onsubmit = async ev => {
   ev.preventDefault(); say("");
   const pass = $("pass").value;
   const pass2 = $("pass2").value;
-  if (["create","change"].includes(mode)) {
+  const pass3 = $("pass3").value;
+  if (mode === "setup") {
     if (!/^\d{6}$/.test(pass)) return say("Choose exactly 6 numbers.");
     if (pass !== pass2) { clearPin(); shake(); return say("Passcodes don't match. Try again."); }
+  }
+  if (mode === "change") {
+    if (![pass, pass2, pass3].every(x => /^\d{6}$/.test(x))) return say("Enter all three 6-digit passcodes.");
+    if (pass2 !== pass3) { clearPin(); shake(); return say("New passcodes don't match. Try again."); }
   }
   if (mode === "login" && !/^\d{6}$/.test(pass)) return say("Enter your 6-digit passcode.");
   $("go").disabled = true;
   try {
-    requireDatabase();
-    const email = authEmail(who);
-    if (mode === "create") {
-      let result = await db.auth.signUp({email, password: pass});
-      if (/already (been )?registered/i.test(result.error?.message || "")) result = await db.auth.signInWithPassword({email, password: pass});
-      result = check(result);
-      if (!result.session) {
-        throw new Error("Email confirmations are still enabled. In Supabase, open Authentication → Sign In / Providers → Email and turn OFF Confirm email, then try again.");
-      }
+    await ensureAnonymousSession();
+    if (mode === "setup") {
+      const ok = check(await db.rpc("bee_pin_setup", {who, pin: pass}));
+      if (!ok) throw new Error("A passcode has already been set for this person. Please log in.");
       await finish();
     } else if (mode === "login") {
-      check(await db.auth.signInWithPassword({email, password: pass}));
+      const ok = check(await db.rpc("bee_pin_check", {who, pin: pass}));
+      if (!ok) throw new Error("Incorrect passcode. Try again.");
       await finish();
     } else if (mode === "change") {
-      check(await db.auth.updateUser({password: pass}));
-      backToApp(); toast("Passcode changed.");
+      const ok = check(await db.rpc("bee_pin_change", {who, old_pin: pass, new_pin: pass2}));
+      if (!ok) throw new Error("Your current passcode is incorrect.");
+      backToApp();
+      toast("Your passcode has been changed.");
     }
   } catch (e) {
     if (mode === "login") clearPin();
@@ -501,33 +482,63 @@ $("auth").onsubmit = async ev => {
   }
   $("go").disabled = false;
 };
+
 const backToApp = () => { $("login").hidden = true; $("app").hidden = false };
 $("back").onclick = () => {
   if (mode === "change") return backToApp();
   who = ""; $("auth").reset(); step("pick");
 };
-$("changePin").onclick = () => { try { requireDatabase(); $("app").hidden = true; $("login").hidden = false; step("change"); } catch (e) { toast(e.message); } };
-$("out").onclick = async () => { try { await requireDatabase().auth.signOut(); location.reload(); } catch (e) { toast(e.message); } };
+$("changePin").onclick = () => {
+  if (!who) return toast("Please log in first.");
+  $("app").hidden = true; $("login").hidden = false; step("change");
+};
+$("out").onclick = () => {
+  who = ""; remember("bee-who", "");
+  $("app").hidden = true; $("login").hidden = false;
+  $("auth").reset(); step("pick");
+};
 step("pick");
-if (!db) say("Supabase connection is unavailable. Check your project URL/public key and internet connection.");
+if (!db) say("Supabase connection is unavailable. Check your project URL, public key and internet connection.");
+else ensureAnonymousSession().catch(e => say("Supabase sign-in problem: " + e.message));
 
 function drawPin() {
-  const second = (mode === "create" || mode === "change") && $("pass").value.length === 6;
-  const n = $(second ? "pass2" : "pass").value.length;
+  let field = "pass";
+  if (mode === "setup" && $("pass").value.length === 6) field = "pass2";
+  if (mode === "change") {
+    field = $("pass").value.length < 6 ? "pass"
+      : $("pass2").value.length < 6 ? "pass2" : "pass3";
+  }
+  const n = $(field).value.length;
   [...$("dots").children].forEach((d, i) => d.classList.toggle("on", i < n));
-  $("pinLabel").textContent = second ? "Enter it again" : mode === "login" ? "Enter your 6 digits" : mode === "change" ? "Choose a new 6-digit passcode" : "Choose 6 digits";
+  if (mode === "setup") $("pinLabel").textContent = field === "pass" ? "Choose your 6-digit passcode" : "Enter it again";
+  else if (mode === "change") $("pinLabel").textContent =
+    field === "pass" ? "Enter your current passcode" :
+    field === "pass2" ? "Choose your new 6-digit passcode" : "Confirm your new passcode";
+  else $("pinLabel").textContent = mode === "login" ? "Enter your 6 digits" : "";
 }
 const shake = () => move($("dots"), [0, -12, 10, -7, 4, 0].map(x => ({transform: `translateX(${x}px)`})), {duration: 450});
-function clearPin() { $("pass").value = $("pass2").value = ""; drawPin() }
+function clearPin() { $("pass").value = $("pass2").value = $("pass3").value = ""; drawPin() }
 function press(key) {
   if ($("go").disabled) return;
-  const two = mode === "create" || mode === "change";
-  const f = $(two && $("pass").value.length === 6 && (key !== "⌫" || $("pass2").value) ? "pass2" : "pass");
-  if (key === "⌫") f.value = f.value.slice(0, -1);
-  else if (f.value.length < 6) { say(""); f.value += key }
+  let field = "pass";
+  if (mode === "setup" && $("pass").value.length === 6) field = "pass2";
+  if (mode === "change") {
+    field = $("pass").value.length < 6 ? "pass"
+      : $("pass2").value.length < 6 ? "pass2" : "pass3";
+  }
+  if (key === "⌫") {
+    if (field === "pass3" && !$("pass3").value) field = "pass2";
+    if (field === "pass2" && !$("pass2").value && mode === "change") field = "pass";
+    $(field).value = $(field).value.slice(0, -1);
+  } else if ($(field).value.length < 6) { say(""); $(field).value += key; }
   else return;
   drawPin();
-  if (key !== "⌫" && $(two ? "pass2" : "pass").value.length === 6) $("auth").requestSubmit();
+  if (key !== "⌫") {
+    const done = mode === "setup" ? $("pass2").value.length === 6
+      : mode === "change" ? $("pass3").value.length === 6
+      : $("pass").value.length === 6;
+    if (done) $("auth").requestSubmit();
+  }
 }
 document.querySelectorAll("#pad button").forEach(b => b.onclick = () => press(b.textContent));
 addEventListener("keydown", e => {
@@ -553,33 +564,7 @@ $("zoom").addEventListener("pointerdown", e => { startX = e.clientX; swiped = fa
 $("zoom").addEventListener("pointerup", e => { const d = e.clientX - startX; if (Math.abs(d) > 40) { swiped = true; flip(d < 0 ? 1 : -1) } });
 $("zoom").onclick = () => { if (!swiped) $("zoom").close() };
 
-async function initializeBEE() {
-  try {
-    if (!supabaseConfigured) throw new Error("The Supabase project URL or public key is missing or invalid. Check the two settings near the top of this file.");
-    await loadSupabaseSDK();
-    db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-    live = true;
-    sdkReady = true;
-    const { data, error } = await db.auth.getSession();
-    if (error) throw error;
-    who = recall("bee-who");
-    if (data.session && who) {
-      const claimed = check(await db.rpc("bee_claim", {who}));
-      if (claimed) return enter();
-      await db.auth.signOut();
-    }
-    who = "";
-    step("pick");
-  } catch (e) {
-    sdkReady = true;
-    db = null;
-    live = false;
-    who = "";
-    step("pick");
-    say("Connection error: " + (e?.message || String(e)));
-  }
-}
-initializeBEE();
+
 </script>
 </body>
 </html>
