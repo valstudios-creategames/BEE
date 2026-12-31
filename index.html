@@ -178,8 +178,8 @@ main{padding-bottom:calc(120px + env(safe-area-inset-bottom))}.toast{bottom:96px
 
 <script>
 // Paste your two values from Supabase → Project Settings → API
-const SUPABASE_URL = "https://tysrurxbyhwexmhgqlkn.supabase.co";
-const SUPABASE_ANON_KEY = "sb_publishable_Lr88gxJV74q4bIoD5IRmAg_2_I_5M9S";
+const SUPABASE_URL = "YOUR_SUPABASE_URL";
+const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
 
 const $ = id => document.getElementById(id);
 const live = SUPABASE_URL.startsWith("http");
@@ -379,7 +379,7 @@ for (const f of document.querySelectorAll("form.add")) f.addEventListener("chang
 submit($("add"), "date", "body", "files");
 
 const say = t => $("msg").textContent = t;
-let who = "", mode = "pick";
+let who = "", mode = "pick", pendingPass = "";
 const MODES = {pick:[[],""], create:[["pass","pass2"],"Next"], email:[["email"],"Save"], code:[["code"],"Confirm"],
   login:[["pass"],"Log in"], forgot:[["email"],"Send code"], reset:[["code","pass","pass2"],"Save"]};
 const recall = k => { try { return localStorage[k] || "" } catch { return "" } };
@@ -402,6 +402,7 @@ function step(m) {
 }
 
 async function finish(email) {
+  pendingPass = "";
   if (live) {
     if (!check(await db.rpc("bee_claim", {who}))) { await db.auth.signOut(); throw new Error("That e-mail doesn't belong to " + who + "."); }
     remember("bee-email-" + who, email);
@@ -422,21 +423,26 @@ $("auth").onsubmit = async ev => {
   const pass = $("pass").value, code = $("code").value.trim();
   const email = $("email").value.trim() || recall("bee-email-" + who);
   if (mode === "create" || mode === "reset") {
-    if (!/^\d{6,}$/.test(pass)) return say("Enter 6 numbers.");
+    if (!/^\d{6}$/.test(pass)) return say("Enter exactly 6 numbers.");
     if (pass !== $("pass2").value) { clearPin(); shake(); return say("Passwords don't match."); }
   }
   if (!$("email").hidden && !(email && $("email").checkValidity())) return say("Enter your e-mail.");
   $("go").disabled = true;
   try {
     if (mode === "create") {
-      if (live) step("email");
-      else { remember("bee-pass-" + who, await hash(pass)); await finish() }
+      if (live) {
+        pendingPass = pass;
+        step("email");
+      } else {
+        remember("bee-pass-" + who, await hash(pass));
+        await finish();
+      }
     } else if (mode === "email") {
-      const d = check(await db.auth.signUp({email, password: pass}));
+      const d = check(await db.auth.signUp({email, password: pendingPass}));
       d.session ? await finish(email) : step("code");
     } else if (mode === "code") {
       check(await db.auth.verifyOtp({email, token: code, type: "signup"}));
-      await db.auth.updateUser({password: pass});
+      await db.auth.updateUser({password: pendingPass});
       await finish(email);
     } else if (mode === "login") {
       if (live) check(await db.auth.signInWithPassword({email, password: pass}));
