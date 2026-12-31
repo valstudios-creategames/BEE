@@ -137,14 +137,11 @@ main{padding-bottom:calc(120px + env(safe-area-inset-bottom))}.toast{bottom:96px
   <div class="side"><h1>BEE</h1><form id="auth" novalidate>
     <div id="who" style="display:flex;gap:12px"><button type="button" class="pill">SEBI</button><button type="button" class="pill">JM</button></div>
     <div id="name" style="font-weight:500;letter-spacing:.2em"></div>
-    <input class="line" id="email" type="email" placeholder="Enter your account e-mail" aria-label="E-mail" autocomplete="email">
-    <input class="line" id="code" inputmode="numeric" placeholder="Code" aria-label="Code from e-mail" autocomplete="one-time-code">
     <input class="line" id="pass" type="password" inputmode="numeric" aria-label="Password">
     <input class="line" id="pass2" type="password" inputmode="numeric" placeholder="Confirm password" aria-label="Confirm password">
     <div id="pinLabel"></div><div id="dots"><i></i><i></i><i></i><i></i><i></i><i></i></div>
     <div id="pad"><button type="button">1</button><button type="button">2</button><button type="button">3</button><button type="button">4</button><button type="button">5</button><button type="button">6</button><button type="button">7</button><button type="button">8</button><button type="button">9</button><span></span><button type="button">0</button><button type="button" aria-label="Delete digit">⌫</button></div>
     <button class="pill" id="go"></button>
-    <button type="button" id="forgot" class="quiet">Forgot your password?</button>
     <button type="button" id="back" class="quiet">Back</button>
     <p id="msg" role="status"></p>
   </form></div>
@@ -155,7 +152,7 @@ main{padding-bottom:calc(120px + env(safe-area-inset-bottom))}.toast{bottom:96px
   <header>
     <div class="brand">BEE</div>
     <nav><button data-v="journal">Journal</button><button data-v="calendar">Calendar</button><button data-v="photos">Photos</button></nav>
-    <div class="actions"><button class="pill" id="new">New entry</button><span id="me"></span><button id="out">Log out</button></div>
+    <div class="actions"><button class="pill" id="new">New entry</button><span id="me"></span><button id="changePin">Change passcode</button><button id="out">Log out</button></div>
   </header>
   <main>
     <section class="view" id="journal"><h2>Journal</h2>
@@ -177,9 +174,10 @@ main{padding-bottom:calc(120px + env(safe-area-inset-bottom))}.toast{bottom:96px
 </div>
 
 <script>
-// Paste your two values from Supabase → Project Settings → API
-const SUPABASE_URL = "https://tysrurxbyhwexmhgqlkn.supabase.co";
-const SUPABASE_ANON_KEY = "sb_publishable_Lr88gxJV74q4bIoD5IRmAg_2_I_5M9S";
+// Paste your two values from Supabase → Project Settings → API.
+ // BEE uses internal Supabase Auth identities; no email is collected or sent.
+const SUPABASE_URL = "YOUR_SUPABASE_URL";
+const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
 
 const $ = id => document.getElementById(id);
 const live = SUPABASE_URL.startsWith("http");
@@ -379,105 +377,102 @@ for (const f of document.querySelectorAll("form.add")) f.addEventListener("chang
 submit($("add"), "date", "body", "files");
 
 const say = t => $("msg").textContent = t;
-let who = "", mode = "pick", pendingPass = "";
-const MODES = {pick:[[],""], create:[["pass","pass2"],"Next"], email:[["email"],"Save"], code:[["code"],"Confirm"],
-  login:[["pass"],"Log in"], forgot:[["email"],"Send reset code"], reset:[["email","code","pass","pass2"],"Change passcode"]};
+let who = "", mode = "pick";
+const MODES = {
+  pick:[[],""],
+  create:[["pass","pass2"],"Create account"],
+  login:[["pass"],"Log in"],
+  change:[["pass","pass2"],"Save new passcode"]
+};
 const recall = k => { try { return localStorage[k] || "" } catch { return "" } };
 const remember = (k, v) => { try { localStorage[k] = v } catch {} };
-const hash = async t => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].join(".");
+// These are internal Supabase Auth identities, not real email addresses.
+// Email confirmation must be disabled in Supabase because no email is used by BEE.
+const authEmail = name => name.toLowerCase() + "@bee.test";
 
 function step(m) {
   mode = m; say("");
   const [fields, label] = MODES[m], show = [...fields];
-  if (m === "login" && live && !recall("bee-email-" + who)) show.unshift("email");
-  for (const f of ["email","code","pass","pass2"]) $(f).hidden = !show.includes(f);
-  $("who").hidden = m !== "pick"; $("name").textContent = who;
-  $("go").hidden = $("back").hidden = m === "pick"; $("go").textContent = label;
-  $("forgot").hidden = m !== "login";
-  const pin = ["create","login","reset"].includes(m);
+  $("who").hidden = m !== "pick";
+  $("name").textContent = who;
+  $("go").hidden = $("back").hidden = m === "pick";
+  $("go").textContent = label;
   $("pass").hidden = $("pass2").hidden = true;
+  const pin = ["create","login","change"].includes(m);
   $("dots").hidden = $("pad").hidden = $("pinLabel").hidden = !pin;
-  if (m === "create" || (m === "login" && $("email").hidden)) $("go").hidden = true;
   clearPin();
+  if (m === "change") $("pinLabel").textContent = "Choose a new 6-digit passcode";
 }
 
-async function finish(email) {
-  pendingPass = "";
-  if (live) {
-    if (!check(await db.rpc("bee_claim", {who}))) { await db.auth.signOut(); throw new Error("That e-mail doesn't belong to " + who + "."); }
-    remember("bee-email-" + who, email);
+async function finish() {
+  const claimed = check(await db.rpc("bee_claim", {who}));
+  if (!claimed) {
+    await db.auth.signOut();
+    throw new Error("This BEE account is already linked to another login.");
   }
   remember("bee-who", who);
   enter();
 }
+
 document.querySelectorAll("#who button").forEach(b => b.onclick = async () => {
-  who = b.textContent;
+  who = b.textContent.trim();
   try {
-    const taken = live ? check(await db.rpc("bee_taken", {who})) : !!recall("bee-pass-" + who);
-    $("auth").reset(); step(taken ? "login" : "create");
+    const taken = check(await db.rpc("bee_taken", {who}));
+    $("auth").reset();
+    step(taken ? "login" : "create");
   } catch (e) { say(e.message) }
 });
 
 $("auth").onsubmit = async ev => {
   ev.preventDefault(); say("");
-  const pass = $("pass").value, code = $("code").value.trim();
-  const email = $("email").value.trim() || recall("bee-email-" + who);
-  if (mode === "create" || mode === "reset") {
-    if (mode === "reset" && !/^\d{6}$/.test(code)) return say("Enter the 6-digit code sent to your e-mail.");
-    if (!/^\d{6}$/.test(pass)) return say("Enter exactly 6 numbers.");
-    if (pass !== $("pass2").value) { clearPin(); shake(); return say("Passwords don't match."); }
+  const pass = $("pass").value;
+  const pass2 = $("pass2").value;
+  if (["create","change"].includes(mode)) {
+    if (!/^\d{6}$/.test(pass)) return say("Choose exactly 6 numbers.");
+    if (pass !== pass2) { clearPin(); shake(); return say("Passcodes don't match. Try again."); }
   }
-  if (!$("email").hidden && !(email && $("email").checkValidity())) return say("Enter your e-mail.");
+  if (mode === "login" && !/^\d{6}$/.test(pass)) return say("Enter your 6-digit passcode.");
   $("go").disabled = true;
   try {
+    const email = authEmail(who);
     if (mode === "create") {
-      if (live) {
-        pendingPass = pass;
-        step("email");
-      } else {
-        remember("bee-pass-" + who, await hash(pass));
-        await finish();
+      const result = check(await db.auth.signUp({email, password: pass}));
+      if (!result.session) {
+        throw new Error("Email confirmations are still enabled. In Supabase, open Authentication → Sign In / Providers → Email and turn OFF Confirm email, then try again.");
       }
-    } else if (mode === "email") {
-      const d = check(await db.auth.signUp({email, password: pendingPass}));
-      d.session ? await finish(email) : step("code");
-    } else if (mode === "code") {
-      check(await db.auth.verifyOtp({email, token: code, type: "signup"}));
-      await db.auth.updateUser({password: pendingPass});
-      await finish(email);
+      await finish();
     } else if (mode === "login") {
-      if (live) check(await db.auth.signInWithPassword({email, password: pass}));
-      else if (await hash(pass) !== recall("bee-pass-" + who)) throw new Error("Wrong password.");
-      await finish(email);
-    } else if (mode === "forgot") {
-      check(await db.auth.resetPasswordForEmail(email)); step("reset"); say("A reset code was sent to " + email + ". Check your inbox and spam folder.");
-    } else if (mode === "reset") {
-      check(await db.auth.verifyOtp({email, token: code, type: "recovery"}));
+      check(await db.auth.signInWithPassword({email, password: pass}));
+      await finish();
+    } else if (mode === "change") {
       check(await db.auth.updateUser({password: pass}));
-      await finish(email);
+      step("login");
+      say("Your passcode has been changed. Log in with your new passcode.");
     }
-  } catch (e) { if (mode === "login") clearPin(); shake(); say(e.message) }
+  } catch (e) {
+    if (mode === "login") clearPin();
+    shake(); say(e.message);
+  }
   $("go").disabled = false;
 };
-$("forgot").onclick = () => {
-  if (!live) return say("E-mail codes work once Supabase is connected.");
-  $("email").value ||= recall("bee-email-" + who); step("forgot");
+$("back").onclick = () => {
+  who = ""; $("auth").reset(); step("pick");
 };
-$("back").onclick = () => { who = ""; $("auth").reset(); step("pick") };
-$("out").onclick = async () => { if (live) await db.auth.signOut(); location.reload() };
+$("changePin").onclick = () => step("change");
+$("out").onclick = async () => { await db.auth.signOut(); location.reload() };
 step("pick");
 
 function drawPin() {
-  const second = (mode === "create" || mode === "reset") && $("pass").value.length === 6;
+  const second = (mode === "create" || mode === "change") && $("pass").value.length === 6;
   const n = $(second ? "pass2" : "pass").value.length;
   [...$("dots").children].forEach((d, i) => d.classList.toggle("on", i < n));
-  $("pinLabel").textContent = second ? "Enter it again" : mode === "login" ? "Enter your 6 digits" : "Choose 6 digits";
+  $("pinLabel").textContent = second ? "Enter it again" : mode === "login" ? "Enter your 6 digits" : mode === "change" ? "Choose a new 6-digit passcode" : "Choose 6 digits";
 }
 const shake = () => move($("dots"), [0, -12, 10, -7, 4, 0].map(x => ({transform: `translateX(${x}px)`})), {duration: 450});
 function clearPin() { $("pass").value = $("pass2").value = ""; drawPin() }
 function press(key) {
   if ($("go").disabled) return;
-  const two = mode === "create" || mode === "reset";
+  const two = mode === "create" || mode === "change";
   const f = $(two && $("pass").value.length === 6 && (key !== "⌫" || $("pass2").value) ? "pass2" : "pass");
   if (key === "⌫") f.value = f.value.slice(0, -1);
   else if (f.value.length < 6) { say(""); f.value += key }
