@@ -180,8 +180,17 @@ const SUPABASE_URL = "https://tysrurxbyhwexmhgqlkn.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_Lr88gxJV74q4bIoD5IRmAg_2_I_5M9S";
 
 const $ = id => document.getElementById(id);
-const live = SUPABASE_URL.startsWith("http");
-const db = live ? supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+// Create the Supabase client only when both settings and the SDK are available.
+const supabaseConfigured = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(SUPABASE_URL)
+  && !!SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.includes("YOUR_");
+const db = (supabaseConfigured && window.supabase && typeof window.supabase.createClient === "function")
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+  : null;
+const live = !!db;
+const requireDatabase = () => {
+  if (!db) throw new Error("Supabase is not connected. Check the project URL, public key, and internet connection, then refresh BEE.");
+  return db;
+};
 const iso = d => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const nice = s => new Date(s + "T00:00").toLocaleDateString(undefined, {month:"long", day:"numeric", year:"numeric"});
 let entries = [], photos = [], month = new Date(), picked = iso(new Date());
@@ -417,6 +426,7 @@ async function finish() {
 document.querySelectorAll("#who button").forEach(b => b.onclick = async () => {
   who = b.textContent.trim();
   try {
+    requireDatabase();
     const taken = check(await db.rpc("bee_taken", {who}));
     $("auth").reset();
     step(taken ? "login" : "create");
@@ -434,6 +444,7 @@ $("auth").onsubmit = async ev => {
   if (mode === "login" && !/^\d{6}$/.test(pass)) return say("Enter your 6-digit passcode.");
   $("go").disabled = true;
   try {
+    requireDatabase();
     const email = authEmail(who);
     if (mode === "create") {
       const result = check(await db.auth.signUp({email, password: pass}));
@@ -458,9 +469,10 @@ $("auth").onsubmit = async ev => {
 $("back").onclick = () => {
   who = ""; $("auth").reset(); step("pick");
 };
-$("changePin").onclick = () => step("change");
-$("out").onclick = async () => { await db.auth.signOut(); location.reload() };
+$("changePin").onclick = () => { try { requireDatabase(); step("change"); } catch (e) { toast(e.message); } };
+$("out").onclick = async () => { try { await requireDatabase().auth.signOut(); location.reload(); } catch (e) { toast(e.message); } };
 step("pick");
+if (!db) say("Supabase connection is unavailable. Check your project URL/public key and internet connection.");
 
 function drawPin() {
   const second = (mode === "create" || mode === "change") && $("pass").value.length === 6;
