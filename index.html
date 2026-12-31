@@ -117,6 +117,7 @@ figure img{transition:transform .5s var(--e)}figure{overflow:hidden}figure:hover
 @keyframes up{from{transform:translateY(100%)}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .meta>span:last-child{display:flex;gap:4px}
+#find{display:block;margin:-32px 0 24px}#zoom img{touch-action:none;-webkit-user-drag:none;user-select:none}
 #today{display:block;margin:20px auto 0}
 #day{scroll-margin-bottom:110px}
 @media(min-width:1200px){#calendar{max-width:1080px}#calendar .split{grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:64px}#day{position:sticky;top:48px;max-height:calc(100vh - 96px);overflow:auto}}
@@ -156,6 +157,7 @@ main{padding-bottom:calc(120px + env(safe-area-inset-bottom))}.toast{bottom:96px
   </header>
   <main>
     <section class="view" id="journal"><h2>Journal</h2>
+      <input class="line" type="search" id="find" placeholder="Search words, dates or names" aria-label="Search journal">
       
       <div id="list"></div>
     </section>
@@ -170,7 +172,7 @@ main{padding-bottom:calc(120px + env(safe-area-inset-bottom))}.toast{bottom:96px
   </main>
   <dialog id="compose"><form class="add" id="add"><div class="row"><h2>New entry</h2><button type="button" id="close" aria-label="Close">×</button></div><input class="line" type="date" id="date" aria-label="Date" required><textarea id="body" placeholder="Write" aria-label="Entry"></textarea><div class="thumbs"></div>
         <div class="row"><label class="drop">+ Photos<input type="file" id="files" accept="image/*" multiple ></label><button class="pill">Save</button></div></form></dialog>
-  <dialog id="zoom" onclick="this.close()"><img alt=""></dialog>
+  <dialog id="zoom"><img alt=""></dialog>
 </div>
 
 <script>
@@ -220,12 +222,19 @@ async function save(date, body, files) {
     for (const b of blobs) d.photos.push({id: crypto.randomUUID(), date, who, url: await dataURL(b)});
     return keep(d);
   }
-  if (body) check(await db.from("bee_entries").insert({date, body, who}));
-  for (const b of blobs) {
-    const path = crypto.randomUUID() + ".jpg";
-    check(await db.storage.from("bee").upload(path, b));
-    check(await db.from("bee_photos").insert({date, path, who}));
+  const paths = [];
+  try {
+    for (const b of blobs) {
+      const path = crypto.randomUUID() + ".jpg";
+      check(await db.storage.from("bee").upload(path, b, {contentType: "image/jpeg"}));
+      paths.push(path);
+    }
+    if (paths.length) check(await db.from("bee_photos").insert(paths.map(path => ({date, path, who}))));
+  } catch (e) {
+    if (paths.length) await db.storage.from("bee").remove(paths);
+    throw e;
   }
+  if (body) check(await db.from("bee_entries").insert({date, body, who}));
 }
 
 async function load() {
@@ -270,7 +279,6 @@ function compose(entry) {
   editing = entry;
   $("add").reset(); $("add").querySelector(".thumbs").replaceChildren();
   $("add").querySelector("h2").textContent = entry ? "Edit entry" : "New entry";
-  $("add").querySelector(".drop").hidden = !!entry;
   $("date").value = entry ? entry.date : $("calendar").hidden ? iso(new Date()) : picked;
   if (entry) $("body").value = entry.body;
   $("compose").showModal();
@@ -306,7 +314,7 @@ async function remove(kind, x) {
       if (kind === "photo") check(await db.storage.from("bee").remove([x.path]));
     }
     await load();
-  } catch (e) { toast(e.message) }
+  } catch (e) { draw(); toast(e.message) }
 }
 const img = p => el("figure", {},
   el("img", {src: p.url, alt: "Photo from " + nice(p.date), loading: "lazy", tabIndex: 0,
@@ -325,7 +333,9 @@ const dayBlock = date => {
 
 function draw() {
   const dates = [...new Set([...entries, ...photos].map(x => x.date))].sort().reverse();
-  $("list").replaceChildren(...(dates.length ? dates.map(dayBlock) : [blank()]));
+  const q = $("find").value.trim().toLowerCase();
+  const found = dates.filter(d => !q || nice(d).toLowerCase().includes(q) || entries.some(e => e.date === d && (e.body + " " + (e.who || "")).toLowerCase().includes(q)));
+  $("list").replaceChildren(...(found.length ? found.map(dayBlock) : [q ? el("p", {textContent: "Nothing matches. Try another word."}) : blank()]));
   $("all").replaceChildren(...(photos.length ? photos.map(img) : [blank()]));
   const y = month.getFullYear(), m = month.getMonth();
   $("month").textContent = month.toLocaleDateString(undefined, {month:"long", year:"numeric"});
@@ -368,7 +378,8 @@ function submit(form, date, body, files) {
     if (editing ? !text : !text && !list.length) return toast(editing ? "Write something first." : "Write something or add a photo.");
     btn.disabled = true; btn.textContent = "Saving…";
     try {
-      editing ? await change(editing, $(date).value, text) : await save($(date).value, text, list);
+      if (editing) { await change(editing, $(date).value, text); if (list.length) await save($(date).value, "", list) }
+      else await save($(date).value, text, list);
       picked = $(date).value; month = new Date(picked + "T00:00"); month.setDate(1);
       if (body) $(body).value = "";
       $(files).value = "";
@@ -447,7 +458,9 @@ $("auth").onsubmit = async ev => {
     requireDatabase();
     const email = authEmail(who);
     if (mode === "create") {
-      const result = check(await db.auth.signUp({email, password: pass}));
+      let result = await db.auth.signUp({email, password: pass});
+      if (/already (been )?registered/i.test(result.error?.message || "")) result = await db.auth.signInWithPassword({email, password: pass});
+      result = check(result);
       if (!result.session) {
         throw new Error("Email confirmations are still enabled. In Supabase, open Authentication → Sign In / Providers → Email and turn OFF Confirm email, then try again.");
       }
@@ -457,8 +470,7 @@ $("auth").onsubmit = async ev => {
       await finish();
     } else if (mode === "change") {
       check(await db.auth.updateUser({password: pass}));
-      step("login");
-      say("Your passcode has been changed. Log in with your new passcode.");
+      backToApp(); toast("Passcode changed.");
     }
   } catch (e) {
     if (mode === "login") clearPin();
@@ -466,10 +478,12 @@ $("auth").onsubmit = async ev => {
   }
   $("go").disabled = false;
 };
+const backToApp = () => { $("login").hidden = true; $("app").hidden = false };
 $("back").onclick = () => {
+  if (mode === "change") return backToApp();
   who = ""; $("auth").reset(); step("pick");
 };
-$("changePin").onclick = () => { try { requireDatabase(); step("change"); } catch (e) { toast(e.message); } };
+$("changePin").onclick = () => { try { requireDatabase(); $("app").hidden = true; $("login").hidden = false; step("change"); } catch (e) { toast(e.message); } };
 $("out").onclick = async () => { try { await requireDatabase().auth.signOut(); location.reload(); } catch (e) { toast(e.message); } };
 step("pick");
 if (!db) say("Supabase connection is unavailable. Check your project URL/public key and internet connection.");
@@ -500,6 +514,21 @@ addEventListener("keydown", e => {
 $("new").onclick = () => compose(null);
 $("today").onclick = () => { picked = iso(new Date()); month = new Date(); month.setDate(1); draw() };
 $("close").onclick = () => $("compose").close();
+
+$("find").oninput = () => draw();
+// show what the other person added, without a manual refresh
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !$("app").hidden && !document.querySelector("dialog[open]")) load().catch(e => toast(e.message));
+});
+function flip(step) {
+  const pic = $("zoom").firstChild, i = photos.findIndex(p => p.url === pic.src);
+  if (i > -1) pic.src = photos[(i + step + photos.length) % photos.length].url;
+}
+let startX = 0, swiped = false;
+$("zoom").addEventListener("keydown", e => { if (e.key === "ArrowRight") flip(1); if (e.key === "ArrowLeft") flip(-1) });
+$("zoom").addEventListener("pointerdown", e => { startX = e.clientX; swiped = false });
+$("zoom").addEventListener("pointerup", e => { const d = e.clientX - startX; if (Math.abs(d) > 40) { swiped = true; flip(d < 0 ? 1 : -1) } });
+$("zoom").onclick = () => { if (!swiped) $("zoom").close() };
 
 if (live) db.auth.getSession().then(async ({data}) => {
   who = recall("bee-who");
